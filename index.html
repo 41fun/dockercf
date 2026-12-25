@@ -299,13 +299,13 @@
         <p class="desc">勾选协议并设置变量 即时生成一键安装命令（已兼容 systemd / OpenRC / tini 容器）</p>
     </div>
     
-    <div class="protocol-section" data-sec="src" style="margin-bottom:14px;">
+    <div class="protocol-section active" data-sec="src" style="margin-bottom:14px;">
     <label class="checkbox-label">0. 兼容版脚本地址（你托管脚本的 raw 基地址）</label>
     <div class="sub-options">
         <div class="row-grid">
             <div class="form-group">
                 <label class="field-label">脚本基地址（末尾不要带 /）</label>
-                <input type="text" id="scriptBase" value="https://raw.githubusercontent.com/YOUR_GITHUB_USER/Xray-go/main" placeholder="https://raw.githubusercontent.com/你的用户名/Xray-go/main">
+                <input type="text" id="scriptBase" value="https://raw.githubusercontent.com/41fun/dockercf/main" placeholder="https://raw.githubusercontent.com/41fun/dockercf/main">
             </div>
             <div class="form-group">
                 <label class="field-label">命令形式</label>
@@ -402,6 +402,7 @@
                         <select id="argoProtocol">
                             <option value="http2" selected>HTTP/2</option>
                             <option value="quic">QUIC</option>
+                            <option value="both">两者同时（QUIC + HTTP/2）</option>
                         </select>
                     </div>
                     <div class="form-group">
@@ -417,6 +418,16 @@
                     <div class="form-group">
                         <label class="field-label">Token（<span class="badge-req">必填</span>）</label>
                         <input type="text" id="argoToken" placeholder="Tunnel Token">
+                    </div>
+                </div>
+                <div class="row-grid" style="margin-top: 8px;">
+                    <div class="form-group">
+                        <label class="field-label">QUIC 连接数（留空=默认 1）</label>
+                        <input type="text" id="argoConnQuic" placeholder="1">
+                    </div>
+                    <div class="form-group">
+                        <label class="field-label">HTTP/2 连接数（留空=默认 4）</label>
+                        <input type="text" id="argoConnHttp2" placeholder="4">
                     </div>
                 </div>
             </div>
@@ -524,10 +535,14 @@ document.addEventListener('DOMContentLoaded', function() {
             let aPort = document.getElementById('argoPort').value.trim() || '8001';
             let aDomain = document.getElementById('argoDomain').value.trim();
             let aToken = document.getElementById('argoToken').value.trim();
+            let aConnQuic = document.getElementById('argoConnQuic').value.trim();
+            let aConnHttp2 = document.getElementById('argoConnHttp2').value.trim();
             params.push(`argo-protocol="${aProto}"`);
             params.push(`argo-port="${aPort}"`);
             if (aDomain) params.push(`argo-domain="${aDomain}"`);
             if (aToken) params.push(`argo-token="${aToken}"`);
+            if (aConnQuic) params.push(`argo-connections-quic="${aConnQuic}"`);
+            if (aConnHttp2) params.push(`argo-connections-http2="${aConnHttp2}"`);
         }
 
         // 4. VLESS-TCP-Reality

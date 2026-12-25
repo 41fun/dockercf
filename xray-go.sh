@@ -10,7 +10,7 @@ export PATH=/bin:/sbin:/usr/bin:/usr/sbin:/usr/local/bin:/usr/local/sbin:~/bin
 #    - 无 init 环境：setsid + nohup 后台拉起 + pidfile
 # ==============================================================================
 # 你的 GitHub 仓库基地址（上传兼容版脚本后改成自己的；可用环境变量覆盖）
-XRAYGO_REPO_BASE="${XRAYGO_REPO_BASE:-https://raw.githubusercontent.com/eishare/Xray-go/main}"
+XRAYGO_REPO_BASE="${XRAYGO_REPO_BASE:-https://raw.githubusercontent.com/41fun/dockercf/main}"
 SERVICE_LOG_DIR="/var/log/xray-go"
 SERVICE_FAILED=0
 
@@ -39,16 +39,36 @@ EOF
     chmod +x "$path"
 }
 
+# 用 /proc 扫描命令行匹配的进程（pgrep 不可用时的兜底）
+proc_find_pids() {
+    local pat="$1" _d _pid _cmd
+    for _d in /proc/[0-9]*; do
+        _pid="${_d#/proc/}"
+        _cmd="$(tr '\0' ' ' < "$_d/cmdline" 2>/dev/null)"
+        case "$_cmd" in
+            *"$pat"*) echo "$_pid" ;;
+        esac
+    done
+    return 0
+}
+
 # 按模式串结束进程（避免误杀自身）
 kill_by_pattern() {
     local pat="$1" _p
     [ -z "$pat" ] && return 0
-    command -v pgrep >/dev/null 2>&1 || return 0
-    for _p in $(pgrep -f "$pat" 2>/dev/null); do
-        [ "$_p" = "$$" ] && continue
-        [ "$_p" = "$PPID" ] && continue
-        kill "$_p" 2>/dev/null
-    done
+    if command -v pgrep >/dev/null 2>&1; then
+        for _p in $(pgrep -f "$pat" 2>/dev/null); do
+            [ "$_p" = "$$" ] && continue
+            [ "$_p" = "$PPID" ] && continue
+            kill "$_p" 2>/dev/null
+        done
+    else
+        for _p in $(proc_find_pids "$pat"); do
+            [ "$_p" = "$$" ] && continue
+            [ "$_p" = "$PPID" ] && continue
+            kill "$_p" 2>/dev/null
+        done
+    fi
     return 0
 }
 
@@ -79,13 +99,15 @@ none_start() {
     fi
     _bgpid=$!
     echo "$_bgpid" > "/run/${name}.pid"
-    # setsid 在部分环境会 fork，$! 可能不是最终进程；用 pgrep 校正
+    # setsid 在部分环境会 fork，$! 可能不是最终进程；用 pgrep（或 /proc）校正
     sleep 0.3
     if command -v pgrep >/dev/null 2>&1; then
         _real="$(pgrep -f "$pat" 2>/dev/null | head -n 1)"
-        if [ -n "$_real" ]; then
-            echo "$_real" > "/run/${name}.pid"
-        fi
+    else
+        _real="$(proc_find_pids "$pat" | head -n 1)"
+    fi
+    if [ -n "$_real" ]; then
+        echo "$_real" > "/run/${name}.pid"
     fi
     return 0
 }
@@ -128,7 +150,9 @@ service_running() {
                     return 0
                 fi
             fi
-            if command -v pgrep >/dev/null 2>&1 && pgrep -f "$pat" >/dev/null 2>&1; then
+            if command -v pgrep >/dev/null 2>&1; then
+                pgrep -f "$pat" >/dev/null 2>&1 && return 0
+            elif [ -n "$(proc_find_pids "$pat" | head -n 1)" ]; then
                 return 0
             fi
             return 1
@@ -199,7 +223,7 @@ if [ "${1:-}" = "check" ]; then
     echo "/run/systemd/system: $([ -d /run/systemd/system ] && echo yes || echo no)"
     echo "/etc/systemd/system: $([ -d /etc/systemd/system ] && echo yes || echo no)"
     echo "/run/openrc        : $([ -d /run/openrc ] && echo yes || echo no)"
-    for _s in xray cloudflared naive; do
+    for _s in xray cloudflared cloudflared-quic cloudflared-http2 naive; do
         echo "pid ${_s}            : $(cat /run/${_s}.pid 2>/dev/null || echo none)"
     done
     exit 0
@@ -296,6 +320,9 @@ ARGO_PROTOCOL="http2"
 ARGO_PORT="8001"
 ARGO_DOMAIN=""
 ARGO_TOKEN=""
+ARGO_CONNECTIONS=""   # 统一连接数（留空=按协议默认：quic=1, http2=4）；可显式指定 1-8
+ARGO_CONN_QUIC=""     # 单独指定 quic 的连接数（优先于 ARGO_CONNECTIONS）
+ARGO_CONN_HTTP2=""    # 单独指定 http2 的连接数（优先于 ARGO_CONNECTIONS）
 
 ENABLE_REALITY=false
 REALITY_PORT_ARG=""
@@ -358,6 +385,18 @@ for arg in "$@"; do
         argo-token*)
             val="${clean_arg#argo-token}"
             ARGO_TOKEN="${val#=}"
+            ;;
+        argo-connections-quic*)
+            val="${clean_arg#argo-connections-quic}"
+            ARGO_CONN_QUIC="${val#=}"
+            ;;
+        argo-connections-http2*)
+            val="${clean_arg#argo-connections-http2}"
+            ARGO_CONN_HTTP2="${val#=}"
+            ;;
+        argo-connections*)
+            val="${clean_arg#argo-connections}"
+            ARGO_CONNECTIONS="${val#=}"
             ;;
         reality-dest*)
             ENABLE_REALITY=true
@@ -764,56 +803,85 @@ if [ "$enable_argo" = true ]; then
 
 # 启动 Cloudflared 服务（已适配 systemd 与 OpenRC 双系统）
     if [ "$enable_argo" = true ]; then
-        argo_connections="1"
-        argo_proto_lower=$(echo "$ARGO_PROTOCOL" | tr '[:upper:]' '[:lower:]')
-        [ "$argo_proto_lower" = "http2" ] && argo_connections="4"
-
-    yellow "---> 启用 xHTTP + Argo 固定隧道 (协议: ${ARGO_PROTOCOL}, 连接数: ${argo_connections})..."
-        
         _init_kind="$(detect_init)"
-        write_launcher "${work_dir}/start-cloudflared.sh" "${work_dir}/cloudflared tunnel --no-autoupdate --retries 5 --grace-period 1s --protocol ${ARGO_PROTOCOL} --ha-connections ${argo_connections} run --token ${ARGO_TOKEN}"
-        if [ "$_init_kind" = systemd ]; then
-            cat <<EOF > /etc/systemd/system/cloudflared.service
+        argo_proto_lower=$(echo "$ARGO_PROTOCOL" | tr '[:upper:]' '[:lower:]')
+        # both/auto -> 同时起 quic + http2 两个 cloudflared（同一条 tunnel 的多个 connector）
+        if [ "$argo_proto_lower" = "both" ] || [ "$argo_proto_lower" = "auto" ]; then
+            _argo_protos="quic http2"
+        else
+            _argo_protos="$argo_proto_lower"
+        fi
+
+        for _ap in $_argo_protos; do
+            case "$_ap" in
+                quic)  _aconn_default="1" ;;
+                http2) _aconn_default="4" ;;
+                *)     _aconn_default="1" ;;
+            esac
+            # 优先级：协议专属(argo-connections-quic/http2) > 统一(argo-connections) > 协议默认
+            _aconn=""
+            case "$_ap" in
+                quic)  _aconn="$ARGO_CONN_QUIC" ;;
+                http2) _aconn="$ARGO_CONN_HTTP2" ;;
+            esac
+            [ -z "$_aconn" ] && _aconn="$ARGO_CONNECTIONS"
+            [ -z "$_aconn" ] && _aconn="$_aconn_default"
+            case "$_aconn" in
+                ''|*[!0-9]*) _aconn="$_aconn_default" ;;   # 非数字 -> 用默认
+            esac
+            [ "$_aconn" -lt 1 ] && _aconn="$_aconn_default"
+            [ "$_aconn" -gt 8 ] && _aconn="$_aconn_default"
+            _svcname="cloudflared-${_ap}"
+            _lpath="${work_dir}/start-cloudflared-${_ap}.sh"
+            _cmdline="${work_dir}/cloudflared tunnel --no-autoupdate --retries 5 --grace-period 1s --protocol ${_ap} --ha-connections ${_aconn} run --token ${ARGO_TOKEN}"
+
+            yellow "---> 启用 xHTTP + Argo 固定隧道 (协议: ${_ap}, 连接数: ${_aconn})..."
+            write_launcher "$_lpath" "$_cmdline"
+
+            if [ "$_init_kind" = systemd ]; then
+                cat <<EOF > /etc/systemd/system/${_svcname}.service
 [Unit]
-Description=Cloudflare Tunnels Service
+Description=Cloudflare Tunnels Service (${_ap})
 After=network.target
 
 [Service]
 TimeoutStartSec=0
 Type=simple
-ExecStart=${work_dir}/cloudflared tunnel --no-autoupdate --retries 5 --grace-period 1s --protocol ${ARGO_PROTOCOL} --ha-connections ${argo_connections} run --token ${ARGO_TOKEN}
+ExecStart=${_cmdline}
 Restart=always
 RestartSec=5
 
 [Install]
 WantedBy=multi-user.target
 EOF
-        elif [ "$_init_kind" = openrc ]; then
-            cat > /etc/init.d/cloudflared << EOF
+            elif [ "$_init_kind" = openrc ]; then
+                cat > /etc/init.d/${_svcname} << EOF
 #!/sbin/openrc-run
-description="Cloudflare Tunnels Service"
+description="Cloudflare Tunnels Service (${_ap})"
 command="${work_dir}/cloudflared"
-command_args="tunnel --no-autoupdate --retries 5 --grace-period 1s --protocol ${ARGO_PROTOCOL} --ha-connections ${argo_connections} run --token ${ARGO_TOKEN}"
-pidfile="/run/cloudflared.pid"
+command_args="tunnel --no-autoupdate --retries 5 --grace-period 1s --protocol ${_ap} --ha-connections ${_aconn} run --token ${ARGO_TOKEN}"
+pidfile="/run/${_svcname}.pid"
 command_background="yes"
 
 depend() {
     need net
 }
 EOF
-            chmod +x /etc/init.d/cloudflared
-        fi
-        if service_start cloudflared "${work_dir}/start-cloudflared.sh" "${work_dir}/cloudflared tunnel"; then
-            if service_wait_running cloudflared "${work_dir}/cloudflared tunnel"; then
-                green "已启动 Cloudflared 隧道服务 (init=${_init_kind})..."
+                chmod +x /etc/init.d/${_svcname}
+            fi
+
+            if service_start "$_svcname" "$_lpath" "$_cmdline"; then
+                if service_wait_running "$_svcname" "$_cmdline"; then
+                    green "已启动 Cloudflared 隧道服务 (${_ap}, init=${_init_kind})..."
+                else
+                    SERVICE_FAILED=1
+                    red "错误：cloudflared(${_ap}) 未确认启动成功 (init=${_init_kind})，请查看 ${SERVICE_LOG_DIR}/${_svcname}.log"
+                fi
             else
                 SERVICE_FAILED=1
-                red "错误：cloudflared 未确认启动成功 (init=${_init_kind})，请查看 ${SERVICE_LOG_DIR}/cloudflared.log"
+                red "错误：cloudflared(${_ap}) 启动命令失败 (init=${_init_kind})"
             fi
-        else
-            SERVICE_FAILED=1
-            red "错误：cloudflared 启动命令失败 (init=${_init_kind})"
-        fi
+        done
     fi
 
     # 生成 Reality 密钥对
@@ -1113,9 +1181,9 @@ if [ "$enable_naive" = true ] || [ "$xhttp_use_acme" = true ]; then
 
     # 无 init 容器：cron 包可能已装但守护没在跑，尝试拉起（失败不影响主流程）
     if [ "$(detect_init)" = "none" ]; then
-        if command -v cron >/dev/null 2>&1 && ! pgrep -x cron >/dev/null 2>&1; then
+        if command -v cron >/dev/null 2>&1 && [ -z "$(proc_find_pids cron | head -n 1)" ]; then
             cron >/dev/null 2>&1 || true
-        elif command -v crond >/dev/null 2>&1 && ! pgrep -x crond >/dev/null 2>&1; then
+        elif command -v crond >/dev/null 2>&1 && [ -z "$(proc_find_pids crond | head -n 1)" ]; then
             crond >/dev/null 2>&1 || true
         fi
     fi
