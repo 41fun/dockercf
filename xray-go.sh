@@ -1121,11 +1121,18 @@ if [ "$SERVICE_FAILED" = "1" ]; then
     red "警告：至少有一个服务未确认启动成功，以下节点信息可能不可用！"
     red "请检查 ${SERVICE_LOG_DIR}/*.log 与 ${work_dir}/xray.log"
 fi
+# URL 文件：保存明文节点链接，供 xray-info.sh 读取
+LINK_FILE_URL="${work_dir}/url.txt"
+: > "$LINK_FILE_URL" 2>/dev/null || true
+link_save() {
+    printf '%s\n' "$1" >> "$LINK_FILE_URL"
+}
+
 # 1. NaiveProxy 输出
 if [ "$enable_naive" = true ]; then
     green "[sing-box] NaiveProxy 节点 (支持 Hiddify / Karing)："
-    [ "$ENABLE_NAIVE_H2" = true ] && echo -e "\e[1;33mnaive+https://${naive_uuid}:${naive_uuid}@${NAIVE_DOMAIN}:${naive_h2_port}?security=tls&sni=${NAIVE_DOMAIN}#${isp}%20Naive-H2%20${ESS}\e[0m"
-    [ "$ENABLE_NAIVE_H3" = true ] && echo -e "\e[1;33mnaive+quic://${naive_uuid}:${naive_uuid}@${NAIVE_DOMAIN}:${naive_h3_port}?congestion_control=bbr&security=tls&sni=${NAIVE_DOMAIN}#${isp}%20Naive-H3%20${ESS}\e[0m"
+    [ "$ENABLE_NAIVE_H2" = true ] && { _lk="naive+https://${naive_uuid}:${naive_uuid}@${NAIVE_DOMAIN}:${naive_h2_port}?security=tls&sni=${NAIVE_DOMAIN}#${isp}%20Naive-H2%20${ESS}"; echo -e "\e[1;33m${_lk}\e[0m"; link_save "$_lk"; }
+    [ "$ENABLE_NAIVE_H3" = true ] && { _lk="naive+quic://${naive_uuid}:${naive_uuid}@${NAIVE_DOMAIN}:${naive_h3_port}?congestion_control=bbr&security=tls&sni=${NAIVE_DOMAIN}#${isp}%20Naive-H3%20${ESS}"; echo -e "\e[1;33m${_lk}\e[0m"; link_save "$_lk"; }
     echo "------------------------------------------------------------------------------------------"
 fi
 
@@ -1136,23 +1143,23 @@ if [ "$enable_xray" = true ]; then
     # 2. xHTTP 直连输出
     if [ "$ENABLE_XHTTP_H2" = true ] || [ "$ENABLE_XHTTP_H3" = true ]; then
         green "[Xray-core] xHTTP 直连节点 (支持 v2rayN / Hiddify / Karing / NekoBox)："
-        [ "$ENABLE_XHTTP_H2" = true ] && echo -e "\e[1;33mvless://${uuid}@${xhttp_connect_host}:${xhttp_h2_port}?encryption=none&security=tls&sni=${xhttp_sni}&alpn=h2&fp=chrome&type=xhttp&mode=packet-up&path=/${xhttp_h2_path}&allowInsecure=${xhttp_insecure}#${isp}%20XHTTP-H2%20${ESS}\e[0m"
-        [ "$ENABLE_XHTTP_H3" = true ] && echo -e "\e[1;33mvless://${uuid}@${xhttp_connect_host}:${xhttp_h3_port}?encryption=none&security=tls&sni=${xhttp_sni}&alpn=h3&fp=chrome&type=xhttp&mode=packet-up&path=/${xhttp_h3_path}&allowInsecure=${xhttp_insecure}#${isp}%20XHTTP-H3%20${ESS}\e[0m"
+        [ "$ENABLE_XHTTP_H2" = true ] && { _lk="vless://${uuid}@${xhttp_connect_host}:${xhttp_h2_port}?encryption=none&security=tls&sni=${xhttp_sni}&alpn=h2&fp=chrome&type=xhttp&mode=packet-up&path=/${xhttp_h2_path}&allowInsecure=${xhttp_insecure}#${isp}%20XHTTP-H2%20${ESS}"; echo -e "\e[1;33m${_lk}\e[0m"; link_save "$_lk"; }
+        [ "$ENABLE_XHTTP_H3" = true ] && { _lk="vless://${uuid}@${xhttp_connect_host}:${xhttp_h3_port}?encryption=none&security=tls&sni=${xhttp_sni}&alpn=h3&fp=chrome&type=xhttp&mode=packet-up&path=/${xhttp_h3_path}&allowInsecure=${xhttp_insecure}#${isp}%20XHTTP-H3%20${ESS}"; echo -e "\e[1;33m${_lk}\e[0m"; link_save "$_lk"; }
         echo "------------------------------------------------------------------------------------------"
     fi
     
     # 3. xHTTP Argo 隧道输出
     if [ "$enable_argo" = true ]; then
         green "[Xray-core] xHTTP Argo 隧道节点 (支持 v2rayN / Hiddify / Karing / NekoBox)："
-        echo -e "\e[1;33mvless://${uuid}@${cfip_h2}:${cfport}?encryption=none&security=tls&alpn=h2&sni=${ARGO_DOMAIN}&fp=chrome&type=xhttp&mode=packet-up&host=${ARGO_DOMAIN}&path=/${argo_path}#${isp}%20Argo-H2%20${ESS}\e[0m"
-        echo -e "\e[1;33mvless://${uuid}@${cfip_h3}:${cfport}?encryption=none&security=tls&alpn=h3&sni=${ARGO_DOMAIN}&fp=chrome&type=xhttp&mode=packet-up&host=${ARGO_DOMAIN}&path=/${argo_path}#${isp}%20Argo-H3%20${ESS}\e[0m"
+        { _lk="vless://${uuid}@${cfip_h2}:${cfport}?encryption=none&security=tls&alpn=h2&sni=${ARGO_DOMAIN}&fp=chrome&type=xhttp&mode=packet-up&host=${ARGO_DOMAIN}&path=/${argo_path}#${isp}%20Argo-H2%20${ESS}"; echo -e "\e[1;33m${_lk}\e[0m"; link_save "$_lk"; }
+        { _lk="vless://${uuid}@${cfip_h3}:${cfport}?encryption=none&security=tls&alpn=h3&sni=${ARGO_DOMAIN}&fp=chrome&type=xhttp&mode=packet-up&host=${ARGO_DOMAIN}&path=/${argo_path}#${isp}%20Argo-H3%20${ESS}"; echo -e "\e[1;33m${_lk}\e[0m"; link_save "$_lk"; }
         echo "------------------------------------------------------------------------------------------"
     fi
 
     # 4. VLESS TCP Reality Vision 输出
     if [ "$ENABLE_REALITY" = true ]; then
         green "[Xray-core] VLESS TCP Reality Vision 节点 (支持 v2rayN / Hiddify / Karing / NekoBox)："
-        echo -e "\e[1;33mvless://${uuid}@${server_ip}:${reality_port}?encryption=none&security=reality&sni=${REALITY_DEST}&fp=chrome&pbk=${public_key_x}&sid=${short_id_x}&type=tcp&flow=xtls-rprx-vision#${isp}%20Reality-Vision%20${ESS}\e[0m"
+        { _lk="vless://${uuid}@${server_ip}:${reality_port}?encryption=none&security=reality&sni=${REALITY_DEST}&fp=chrome&pbk=${public_key_x}&sid=${short_id_x}&type=tcp&flow=xtls-rprx-vision#${isp}%20Reality-Vision%20${ESS}"; echo -e "\e[1;33m${_lk}\e[0m"; link_save "$_lk"; }
         echo "------------------------------------------------------------------------------------------"
     fi
 fi
